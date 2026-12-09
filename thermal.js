@@ -31,11 +31,43 @@ function trendHTML(rows){
  return graph+'<p class="field-help">Muestras ordenadas por fecha; separación no proporcional al tiempo. Los estados usan el criterio guardado con cada inspección. No comparar condiciones incompatibles.</p><div class="table-wrap"><table><thead><tr><th>Fecha</th><th>°C</th><th>Base °C</th><th>Δ °C</th><th>Criticidad térmica</th><th>Observación</th></tr></thead><tbody>'+rows.map(p=>`<tr><td>${escapeText(p.date)}</td><td>${p.temperature??'No medido'}</td><td>${p.criteria?.base??'—'}</td><td>${p.temperature!==null&&p.criteria?(p.temperature-p.criteria.base).toFixed(1):'—'}</td><td>${thermalState(p)}</td><td>${escapeText(p.note)}</td></tr>`).join('')+'</tbody></table></div>';
 }
 export function thermalSummary(points){return points.map(p=>({name:p.name,value:`${p.temperature===null?'No medido':p.temperature+' °C'} | ${thermalState(p)} | Base: ${p.criteria?.base??'sin definir'} | Δ observación/alarma/crítica: ${p.criteria?[p.criteria.watch,p.criteria.alarm,p.criteria.critical].join('/'):'sin definir'} | Criterio: ${p.criteria?.reference||''} | ${p.note}`,unit:''}));}
+export function thermalTrendGroups(records,catalog=[]){
+ const groups=new Map(),normalized=name=>String(name||'Sin nombre').trim().toLocaleUpperCase('es');
+ function equipment(key,code){if(!groups.has(key))groups.set(key,{key,code,points:new Map()});return groups.get(key);}
+ function point(group,p,configured=false){
+  // Un identificador reutilizado con otro nombre no debe mezclar las dos series.
+  const key=JSON.stringify([p.id||null,normalized(p.name)]);
+  if(!group.points.has(key))group.points.set(key,{key,id:p.id,name:p.name||'Sin nombre',configured:false,active:false,rows:[]});
+  const entry=group.points.get(key);if(configured){entry.configured=true;entry.active=p.active!==false;entry.name=p.name||entry.name;}return entry;
+ }
+ for(const e of catalog){const group=equipment('id:'+e.id,e.code||e.name||e.id);let config=[];
+  try{config=typeof e.thermalConfig==='string'?JSON.parse(e.thermalConfig):e.thermalConfig||[];}catch{/* El histórico sigue disponible si un catálogo antiguo no es legible. */}
+  if(Array.isArray(config))for(const p of config)point(group,p,true);
+ }
+ for(const r of records){const d=r.data;if(d?.technique!=='Termografía')continue;
+  const matches=catalog.filter(e=>e.code===d.equipment),id=d.equipmentId||(matches.length===1?matches[0].id:null);
+  const group=equipment(id?'id:'+id:'legacy:'+d.equipment,catalog.find(e=>e.id===id)?.code||d.equipment||'Equipo histórico');
+  for(const p of d.thermalPoints||[])point(group,p).rows.push({...p,date:d.date});
+ }
+ return [...groups.values()].map(g=>({...g,points:[...g.points.values()].map(p=>({...p,rows:p.rows.sort((a,b)=>a.date.localeCompare(b.date))})).sort((a,b)=>a.name.localeCompare(b.name,'es',{numeric:true})||a.key.localeCompare(b.key))})).sort((a,b)=>a.code.localeCompare(b.code,'es',{numeric:true}));
+}
 export function thermalHistory(records,catalog){
- const section=document.createElement('section');section.className='panel';section.innerHTML='<h3>Tendencia y criticidad por punto</h3>';const groups=new Map();
- for(const r of records)for(const p of r.data.thermalPoints||[]){const key=JSON.stringify([r.data.equipmentId,p.id]);if(!groups.has(key))groups.set(key,{equipment:r.data.equipmentId,id:p.id,label:`${catalog.find(e=>e.id===r.data.equipmentId)?.code||r.data.equipment} · ${p.name}`});}
- if(!groups.size){section.insertAdjacentHTML('beforeend','<p>Registra una inspección con puntos para ver sus tendencias.</p>');return section;}
- const select=document.createElement('select');select.setAttribute('aria-label','Equipo y punto termográfico');const body=document.createElement('div');for(const [key,g] of groups){const option=document.createElement('option');option.value=key;option.textContent=g.label;select.append(option);}select.onchange=()=>{const g=groups.get(select.value);body.innerHTML=trendHTML(readings(records,g.equipment,g.id));};section.append(select,body);select.onchange();return section;
+ const section=document.createElement('section');section.className='panel';section.innerHTML='<h3>Tendencia y criticidad por punto</h3><p>Selecciona el equipo y después el punto. También puedes consultar puntos sin lecturas y el histórico de puntos retirados. Si un mismo identificador se guardó con nombres distintos, se muestran series separadas para no mezclar mediciones.</p>';
+ const groups=thermalTrendGroups(records,catalog);
+ if(!groups.length){section.insertAdjacentHTML('beforeend','<p>Aún no hay equipos ni puntos disponibles en esta planta.</p>');return section;}
+ const controls=document.createElement('div');controls.className='grid';
+ const equipment=document.createElement('select'),point=document.createElement('select'),body=document.createElement('div');
+ equipment.setAttribute('aria-label','Equipo para tendencia térmica');point.setAttribute('aria-label','Punto de medición para tendencia térmica');
+ for(const [title,select] of [['Equipo',equipment],['Punto de medición',point]]){const label=document.createElement('label');label.textContent=title;label.append(select);controls.append(label);}
+ for(const g of groups){const option=document.createElement('option');option.value=g.key;option.textContent=g.code;equipment.append(option);}
+ const remembered=new Map();
+ function draw(){const g=groups.find(g=>g.key===equipment.value),p=g.points.find(p=>p.key===point.value);if(p)remembered.set(g.key,p.key);body.innerHTML=p?trendHTML(p.rows):'<p>Este equipo todavía no tiene puntos configurados. Puedes agregarlos al registrar un análisis de Termografía.</p>';}
+ function choose(){const g=groups.find(g=>g.key===equipment.value);point.replaceChildren();point.disabled=!g.points.length;
+  for(const p of g.points){const option=document.createElement('option');option.value=p.key;const sameName=g.points.filter(other=>other.name===p.name).length>1;
+   option.textContent=p.name+(sameName?' · ID '+p.id:'')+(!p.active?' · Histórico':'')+(!p.rows.length?' · Sin lecturas':'');point.append(option);}
+  if(remembered.has(g.key))point.value=remembered.get(g.key);draw();
+ }
+ equipment.onchange=choose;point.onchange=draw;section.append(controls,body);choose();return section;
 }
 export function mountThermal(root,{data,records,equipmentId,admin,writable,catalog=[],saveConfiguration}){
  let points=[],saving=false;
