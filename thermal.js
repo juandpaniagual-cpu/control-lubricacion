@@ -37,7 +37,7 @@ export function thermalTrendGroups(records,catalog=[]){
  function point(group,p,configured=false){
   // Un identificador reutilizado con otro nombre no debe mezclar las dos series.
   const key=JSON.stringify([p.id||null,normalized(p.name)]);
-  if(!group.points.has(key))group.points.set(key,{key,id:p.id,name:p.name||'Sin nombre',configured:false,active:false,rows:[]});
+  if(!group.points.has(key))group.points.set(key,{key,id:p.id,name:p.name||'Sin nombre',configured:false,active:false,rows:[],recordIds:[]});
   const entry=group.points.get(key);if(configured){entry.configured=true;entry.active=p.active!==false;entry.name=p.name||entry.name;}return entry;
  }
  for(const e of catalog){const group=equipment('id:'+e.id,e.code||e.name||e.id);let config=[];
@@ -47,7 +47,8 @@ export function thermalTrendGroups(records,catalog=[]){
  for(const r of records){const d=r.data;if(d?.technique!=='Termografía')continue;
   const matches=catalog.filter(e=>e.code===d.equipment),id=d.equipmentId||(matches.length===1?matches[0].id:null);
   const group=equipment(id?'id:'+id:'legacy:'+d.equipment,catalog.find(e=>e.id===id)?.code||d.equipment||'Equipo histórico');
-  for(const p of d.thermalPoints||[])point(group,p).rows.push({...p,date:d.date});
+  for(const p of d.thermalPoints||[]){const entry=point(group,p);entry.rows.push({...p,date:d.date});if(r.id&&!entry.recordIds.includes(r.id))entry.recordIds.push(r.id);}
+  if(!d.thermalPoints?.length){const entry=point(group,{id:'legacy:'+normalized(d.point),name:d.point||'Registro anterior sin punto desglosado'});if(r.id)entry.recordIds.push(r.id);}
  }
  return [...groups.values()].map(g=>({...g,points:[...g.points.values()].map(p=>({...p,rows:p.rows.sort((a,b)=>a.date.localeCompare(b.date))})).sort((a,b)=>a.name.localeCompare(b.name,'es',{numeric:true})||a.key.localeCompare(b.key))})).sort((a,b)=>a.code.localeCompare(b.code,'es',{numeric:true}));
 }
@@ -57,17 +58,35 @@ export function thermalHistory(records,catalog){
  if(!groups.length){section.insertAdjacentHTML('beforeend','<p>Aún no hay equipos ni puntos disponibles en esta planta.</p>');return section;}
  const controls=document.createElement('div');controls.className='grid';
  const equipment=document.createElement('select'),point=document.createElement('select'),body=document.createElement('div');
+ // Reutilizar la tabla creada por app.js mantiene sus botones y permisos originales.
+ // Solo se toma la tabla de esta vista cuando todas sus filas corresponden a estos registros.
+ const candidate=document.querySelector('#content > .table-wrap');
+ const candidateRows=candidate?[...candidate.querySelectorAll('tbody tr')]:[];
+ const recordIds=new Set(records.map(r=>r.id));
+ const recordTable=candidateRows.length&&candidateRows.every(row=>recordIds.has(row.querySelector('[data-edit]')?.dataset.edit))?candidate:null;
+ const history=document.createElement('div');history.id='thermalAnalysisHistory';
+ const historyTitle=document.createElement('h3'),historyNote=document.createElement('p'),empty=document.createElement('p');
+ historyTitle.textContent='Análisis del equipo y punto seleccionados';
+ historyNote.textContent='La condición, el diagnóstico, la acción y el seguimiento pertenecen al análisis completo. Ver / editar abre ese registro, incluidos sus otros puntos si los tiene.';
+ historyNote.className='field-help';empty.setAttribute('role','status');history.append(historyTitle,historyNote);
+ if(recordTable)history.append(recordTable);history.append(empty);
  equipment.setAttribute('aria-label','Equipo para tendencia térmica');point.setAttribute('aria-label','Punto de medición para tendencia térmica');
  for(const [title,select] of [['Equipo',equipment],['Punto de medición',point]]){const label=document.createElement('label');label.textContent=title;label.append(select);controls.append(label);}
  for(const g of groups){const option=document.createElement('option');option.value=g.key;option.textContent=g.code;equipment.append(option);}
  const remembered=new Map();
- function draw(){const g=groups.find(g=>g.key===equipment.value),p=g.points.find(p=>p.key===point.value);if(p)remembered.set(g.key,p.key);body.innerHTML=p?trendHTML(p.rows):'<p>Este equipo todavía no tiene puntos configurados. Puedes agregarlos al registrar un análisis de Termografía.</p>';}
+ function draw(){const g=groups.find(g=>g.key===equipment.value),p=g.points.find(p=>p.key===point.value);if(p)remembered.set(g.key,p.key);body.innerHTML=p?trendHTML(p.rows):'<p>Este equipo todavía no tiene puntos configurados. Puedes agregarlos al registrar un análisis de Termografía.</p>';
+  const selectedIds=new Set(p?.recordIds||[]);let count=0;
+  if(recordTable)for(const row of candidateRows){const visible=selectedIds.has(row.querySelector('[data-edit]').dataset.edit);row.hidden=!visible;if(visible){count++;if(row.cells[2])row.cells[2].textContent=p.name;}}
+  historyTitle.textContent=p?`Análisis de ${g.code} · ${p.name}`:'Análisis del punto seleccionado';
+  if(recordTable)recordTable.hidden=!count;historyNote.hidden=!count;empty.hidden=!!count;
+  empty.textContent=p?'No hay análisis guardados para este equipo y punto.':'Selecciona un punto para consultar sus análisis.';
+ }
  function choose(){const g=groups.find(g=>g.key===equipment.value);point.replaceChildren();point.disabled=!g.points.length;
   for(const p of g.points){const option=document.createElement('option');option.value=p.key;const sameName=g.points.filter(other=>other.name===p.name).length>1;
    option.textContent=p.name+(sameName?' · ID '+p.id:'')+(!p.active?' · Histórico':'')+(!p.rows.length?' · Sin lecturas':'');point.append(option);}
   if(remembered.has(g.key))point.value=remembered.get(g.key);draw();
  }
- equipment.onchange=choose;point.onchange=draw;section.append(controls,body);choose();return section;
+ equipment.onchange=choose;point.onchange=draw;section.append(controls,body,history);choose();return section;
 }
 export function mountThermal(root,{data,records,equipmentId,admin,writable,catalog=[],saveConfiguration}){
  let points=[],saving=false;
