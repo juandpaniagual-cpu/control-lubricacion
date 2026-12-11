@@ -88,12 +88,32 @@ export function thermalHistory(records,catalog){
  }
  equipment.onchange=choose;point.onchange=draw;section.append(controls,body,history);choose();return section;
 }
+export function thermalPointOptions(records,equipment,aliases=new Map()){
+ if(!equipment)return [];
+ const normalize=s=>String(s||'').trim().toLocaleUpperCase('es');
+ const config=typeof equipment.thermalConfig==='string'?JSON.parse(equipment.thermalConfig):equipment.thermalConfig||[];
+ const owners=new Map(config.map(p=>[p.id,normalize(p.name)])),byName=new Map();
+ const add=(p,historical)=>{
+  const name=String(p.name||'').trim(),key=normalize(name);if(!key||byName.has(key))return;
+  let id=p.id;
+  if(!id||(owners.has(id)&&owners.get(id)!==key)){
+   const alias=JSON.stringify([equipment.id,p.id,key]);
+   if(!aliases.has(alias))aliases.set(alias,crypto.randomUUID());id=aliases.get(alias);
+  }
+  owners.set(id,key);byName.set(key,{id,name,historical});
+ };
+ for(const p of config.filter(p=>p.active!==false))add(p,false);
+ for(const p of config.filter(p=>p.active===false))add(p,true);
+ const history=records.filter(r=>r.data?.technique==='Termografía'&&(r.data.equipmentId===equipment.id||(!r.data.equipmentId&&r.data.equipment===equipment.code))).slice().sort((a,b)=>(b.updated_at||b.data.date||'').localeCompare(a.updated_at||a.data.date||''));
+ for(const r of history){for(const p of r.data.thermalPoints||[])add(p,true);if(!r.data.thermalPoints?.length&&r.data.point)add({name:r.data.point},true);}
+ return [...byName.values()];
+}
 export function mountThermal(root,{data,records,equipmentId,admin,writable,catalog=[],saveConfiguration}){
  let points=[],saving=false;
+ const recoveredPointIds=new Map();
  const historicalIds=new Set((data?.thermalPoints||[]).map(p=>p.id));
  function choices(){
-  const config=catalog.find(e=>e.id===equipmentId)?.thermalConfig;
-  const source=config!==undefined?JSON.parse(config).filter(p=>p.active!==false):(records.filter(r=>r.data.technique==='Termografía'&&r.data.equipmentId===equipmentId).sort((a,b)=>(b.updated_at||'').localeCompare(a.updated_at||''))[0]?.data.thermalPoints||[]);
+  const source=thermalPointOptions(records,catalog.find(e=>e.id===equipmentId),recoveredPointIds);
   const map=new Map(source.map(p=>[p.id,p]));for(const p of data?.thermalPoints||[])map.set(p.id,p);
   return [...map.values()];
  }
