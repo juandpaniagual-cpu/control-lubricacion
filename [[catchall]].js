@@ -102,6 +102,7 @@ export async function onRequest({request,env}) {
   if(path==='/api/setup')fail('Esta es una actualización. Utiliza los usuarios existentes.',409);
   if(['/api/login','/api/auth/login','/api/auth/request-access'].includes(path)&&method==='POST'){
    const b=await body(request);const result=await authenticateLegacy(db,request,b,path.endsWith('request-access')?'device':'password',hash,equal,digest);
+   if(result.needsConfirmation)return json({ok:true,status:'CONFIRM_REQUIRED'});
    if(result.pending)return json({ok:true,status:'PENDING'},202);
    const token=hex(crypto.getRandomValues(new Uint8Array(32)));
    await db.batch([stmt(db,'DELETE FROM mp_sessions WHERE expires_at<?',[Date.now()]),stmt(db,'INSERT INTO mp_sessions(token_hash,user_id,expires_at,device_id) VALUES (?,?,?,?)',[await digest(token),result.user.id,Date.now()+28800000,result.deviceId])]);

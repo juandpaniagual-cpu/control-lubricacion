@@ -1,5 +1,5 @@
 import {failureModes,diagnosticStates} from './vibration.js';
-import {mountThermal,thermalHistory,thermalSummary,bogotaMeasurementTime,thermalDateLabel} from './thermal.js?v=admin1212';
+import {mountThermal,thermalHistory,thermalSummary,bogotaMeasurementTime,thermalDateLabel} from './thermal.js?v=acceso1212b';
 let thermalEditor=null;
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -34,7 +34,23 @@ function getDevice(){
  if(!deviceId){deviceId=crypto.randomUUID();localStorage.setItem('cmms_lubricacion_device_id_v1',deviceId);}
  return {deviceId,deviceLabel:localStorage.getItem('cmms_lubricacion_device_label_v1')||navigator.platform||'Navegador'};
 }
-async function refreshSession(){session=await api('/me');$('#login').hidden=true;$('#shell').hidden=false;$('#userLabel').textContent=session.user.name;$('#adminNav').hidden=session.user.role!=='admin';}
+const loginName=$('#loginForm [name=username]'),remember=$('#rememberUser'),pin=$('#loginForm [name=password]');
+const userKey='cmms.lastUsername',rememberKey='cmms.rememberUsername';
+function restoreLogin(){
+ remember.checked=localStorage.getItem(rememberKey)!=='off';
+ loginName.value=remember.checked?localStorage.getItem(userKey)||'':'';
+ pin.value='';$('#savePin').checked=false;$('#askAccess').hidden=true;$('#loginMessage').textContent='';
+}
+remember.onchange=()=>{
+ localStorage.setItem(rememberKey,remember.checked?'on':'off');
+ if(!remember.checked)localStorage.removeItem(userKey);
+};
+restoreLogin();
+const supportsStore=!!(window.PasswordCredential&&navigator.credentials?.store);
+$('#savePinLabel').hidden=!supportsStore;
+if(supportsStore)$('#pinHelp').textContent='Opcional. Solo en equipos personales. El navegador gestiona el guardado.';
+loginName.oninput=()=>{$('#askAccess').hidden=true;$('#loginMessage').textContent='';};
+async function refreshSession(){session=await api('/me');if(remember.checked&&session.user.username)localStorage.setItem(userKey,session.user.username);restoreLogin();$('#login').hidden=true;$('#shell').hidden=false;$('#userLabel').textContent=session.user.name;$('#adminNav').hidden=session.user.role!=='admin';}
 function choosePlants(){const allowed=session.plants.filter(p=>session.grants.some(g=>g.plant_id===p.id&&g.module===module));if(!allowed.some(p=>p.id===plant))plant=allowed[0]?.id||'';$('#plant').innerHTML=allowed.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');$('#plant').value=plant;}
 function showPlants(){
  document.querySelectorAll('[data-module]').forEach(b=>b.classList.toggle('active',b.dataset.module==='plantas'));
@@ -127,7 +143,7 @@ function edit(item){editing=item||null;const d=item?.data||{},measurement=module
  const editable=canWrite()&&!(item&&measurement&&technique==='Termografía'&&session.user.role!=='admin');
  const multiThermal=measurement&&technique==='Termografía'&&(!item||!!d.thermalPoints);thermalEditor=null;
  if(!item&&measurement&&technique==='Análisis de aceite'){d.oilMethod='TMEH1';d.instrument='SKF TMEH 1';}
- $('#editorTitle').textContent=measurement?technique:plan?'Rutina de lubricación':'Ejecución de lubricación';let fields='';
+ $('#editorTitle').textContent=multiThermal&&item&&editable?'Termografía · Edición de administrador':measurement?technique:plan?'Rutina de lubricación':'Ejecución de lubricación';let fields='';
  if(!measurement&&!plan)fields+=select('planId','Rutina del plan',plans.map(p=>[p.id,`${p.data.equipment} · ${p.data.name}`]),d.planId||plans[0].id);
  fields+=(measurement?select('equipmentId','Equipo de esta planta',[[d.equipmentId||'',d.equipment?d.equipment+' · registro existente':'Selecciona un equipo'],...catalog.filter(e=>e.active&&e.id!==d.equipmentId).map(e=>[e.id,e.code+' · '+e.name])],d.equipmentId||'')+'<p class="full field-help">Selecciona del catálogo existente. Para agregar equipos, utiliza Equipos en Lubricación con el permiso correspondiente. Los registros anteriores conservan su identificación.</p>':input('equipment','Código del equipo',d.equipment||(!measurement&&!plan?plans[0].data.equipment:''),'text',true))+input('area','Área',d.area);
  if(!measurement&&plan){fields+=input('name','Nombre de la rutina',d.name,'text',true)+input('frequency','Frecuencia',d.frequency||1,'number',true)+select('unit','Unidad',[['dias','Días'],['meses','Meses']],d.unit||'dias')+input('baseDate','Primera fecha programada',d.baseDate||today(),'date',true)+input('lubricant','Lubricante',d.lubricant)+input('quantity','Cantidad / unidad',d.quantity)+input('responsible','Responsable',d.responsible)+textArea('procedure','Procedimiento / puntos',d.procedure);}
@@ -175,20 +191,37 @@ async function renderAdmin(){++loadGeneration;try{const state=await api('/admin/
  document.querySelectorAll('[data-status]').forEach(b=>b.onclick=async()=>{try{const u=users.find(u=>u.id===b.dataset.status);await api('/admin/user-status','PUT',{userId:u.id,active:!u.active});await renderAdmin();}catch(e){notice(e.message);}});
  }catch(e){notice(e.message);}}
 $('#plant').onchange=()=>{plant=$('#plant').value;load();};document.querySelectorAll('[data-module]').forEach(b=>b.onclick=()=>openModule(b.dataset.module).catch(e=>notice(e.message)));
-$('#loginForm').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;try{await api('/login','POST',{...Object.fromEntries(new FormData(e.target)),...getDevice()});e.target.reset();await refreshSession();showPlants();}catch(err){$('#loginMessage').textContent=err.message;}finally{b.disabled=false;}};
+$('#loginForm').onsubmit=async e=>{
+ e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;$('#askAccess').hidden=true;
+ const save=supportsStore&&$('#savePin').checked,username=loginName.value.trim(),password=pin.value;
+ try{
+  await api('/login','POST',{username,password,...getDevice()});
+  await refreshSession();showPlants();
+  if(save)try{await navigator.credentials.store(new PasswordCredential({id:session.user.username||username,password}));}
+  catch{notice('Ingresaste correctamente. El navegador no pudo guardar la contraseña.');}
+ }catch(err){$('#loginMessage').textContent=err.message;}finally{b.disabled=false;}
+};
 $('#logout').onclick=async()=>{try{await api('/logout','POST',{});}catch(e){notice(e.message);}finally{clearSession();}};
 $('#setup').hidden=true;$('#setupForm').onsubmit=async e=>{e.preventDefault();try{await api('/setup','POST',Object.fromEntries(new FormData(e.target)));e.target.reset();$('#setup').hidden=true;$('#loginMessage').textContent='Administrador creado. Ya puedes iniciar sesión.';}catch(err){$('#loginMessage').textContent=err.message;}};
 refreshSession().then(()=>new URLSearchParams(location.search).has('admin')&&session.user.role==='admin'?openModule('admin'):showPlants()).catch(()=>clearSession());
 
-$('#deviceLogin').onclick=async()=>{
+async function deviceAccess(confirmRequest){
  const username=$('#loginForm [name=username]').value.trim();
  if(!username){$('#loginMessage').textContent='Escribe tu usuario para entrar o solicitar acceso.';return;}
- const button=$('#deviceLogin');button.disabled=true;
- try{const result=await api('/auth/request-access','POST',{username,...getDevice()});
+ const button=$('#deviceLogin'),ask=$('#askAccess');
+ if(confirmRequest&&(ask.hidden||ask.dataset.username!==username||!confirm('¿Solicitar autorización para «'+username+'»? Revisa los espacios y el nombre antes de continuar.')))return;
+ button.disabled=true;ask.hidden=true;
+ try{const result=await api('/auth/request-access','POST',{username,confirmRequest,...getDevice()});
+ if(result.status==='CONFIRM_REQUIRED'){
+  $('#loginMessage').textContent='Revisa el usuario y sus espacios. No se envió ninguna solicitud. Si necesitas autorizar este dispositivo, pulsa Solicitar autorización.';
+  ask.dataset.username=username;ask.hidden=loginName.value.trim()!==username;return;
+ }
  if(result.status==='PENDING'){$('#loginMessage').textContent='Solicitud enviada. El administrador debe autorizar este dispositivo.';return;}
  await refreshSession();showPlants();
  }catch(e){$('#loginMessage').textContent=e.message;}finally{button.disabled=false;}
 };
+$('#deviceLogin').onclick=()=>deviceAccess(false);
+$('#askAccess').onclick=()=>deviceAccess(true);
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).catch(()=>{});
 let installPrompt;window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;$('#installApp').hidden=false;});
 $('#installApp').onclick=async()=>{if(!installPrompt)return;await installPrompt.prompt();installPrompt=null;$('#installApp').hidden=true;};
