@@ -6,6 +6,9 @@ export function thermalState(p){
  const delta=p.temperature-p.criteria.base;
  return delta>=p.criteria.critical?'Crítica':delta>=p.criteria.alarm?'Alarma':delta>=p.criteria.watch?'Observación':'Normal';
 }
+export function bogotaMeasurementTime(now=new Date()){return new Intl.DateTimeFormat('en-GB',{timeZone:'America/Bogota',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(now);}
+export function thermalDateLabel(data){return `${data.date} · ${data.measurementTime||'Hora no registrada'}`;}
+export function compareThermalTime(a,b){return a.date.localeCompare(b.date)||(a.measurementTime||'').localeCompare(b.measurementTime||'');}
 export function validateThermal(input){
  const fail=m=>{throw Object.assign(new Error(m),{status:400});};
  const text=(v,label,max=500)=>{if(typeof v!=='string'||!v.trim()||v.length>max)fail('Completa '+label);return v.trim();};
@@ -22,13 +25,13 @@ export function validateThermal(input){
   return {id,name,temperature,note,comparable:raw.comparable===true,criteria};
  });
 }
-function readings(records,equipmentId,pointId){return records.filter(r=>r.data.technique==='Termografía'&&r.data.equipmentId===equipmentId).flatMap(r=>(r.data.thermalPoints||[]).filter(p=>p.id===pointId).map(p=>({...p,date:r.data.date}))).sort((a,b)=>a.date.localeCompare(b.date));}
+function readings(records,equipmentId,pointId){return records.filter(r=>r.data.technique==='Termografía'&&r.data.equipmentId===equipmentId).flatMap(r=>(r.data.thermalPoints||[]).filter(p=>p.id===pointId).map(p=>({...p,date:r.data.date,measurementTime:r.data.measurementTime}))).sort(compareThermalTime);}
 function trendHTML(rows){
  if(!rows.length)return '<p>Todavía no hay lecturas guardadas de este punto.</p>';
  const measured=rows.filter(p=>p.temperature!==null),vals=measured.map(p=>p.temperature);let graph='';
  if(vals.length){const lo=Math.min(...vals)-2,hi=Math.max(...vals)+2,x=i=>50+i*490/Math.max(1,vals.length-1),y=v=>150-(v-lo)/(hi-lo)*110;
- graph=`<svg viewBox="0 0 600 200" role="img" aria-label="Tendencia térmica del punto" style="width:100%;max-width:800px"><text x="0" y="35">${hi} °C</text><text x="0" y="155">${lo} °C</text><polyline fill="none" stroke="#2563eb" stroke-width="2" points="${vals.map((v,i)=>`${x(i)},${y(v)}`).join(' ')}"/>${measured.map((r,i)=>`<circle cx="${x(i)}" cy="${y(r.temperature)}" r="4" fill="#2563eb"><title>${r.date}: ${r.temperature} °C</title></circle>`).join('')}<text x="50" y="185">${escapeText(measured[0].date)}</text><text x="450" y="185">${escapeText(measured.at(-1).date)}</text></svg>`;}
- return graph+'<p class="field-help">Muestras ordenadas por fecha; separación no proporcional al tiempo. Los estados usan el criterio guardado con cada inspección. No comparar condiciones incompatibles.</p><div class="table-wrap"><table><thead><tr><th>Fecha</th><th>°C</th><th>Base °C</th><th>Δ °C</th><th>Criticidad térmica</th><th>Observación</th></tr></thead><tbody>'+rows.map(p=>`<tr><td>${escapeText(p.date)}</td><td>${p.temperature??'No medido'}</td><td>${p.criteria?.base??'—'}</td><td>${p.temperature!==null&&p.criteria?(p.temperature-p.criteria.base).toFixed(1):'—'}</td><td>${thermalState(p)}</td><td>${escapeText(p.note)}</td></tr>`).join('')+'</tbody></table></div>';
+ graph=`<svg viewBox="0 0 600 200" role="img" aria-label="Tendencia térmica del punto" style="width:100%;max-width:800px"><text x="0" y="35">${hi} °C</text><text x="0" y="155">${lo} °C</text><polyline fill="none" stroke="#2563eb" stroke-width="2" points="${vals.map((v,i)=>`${x(i)},${y(v)}`).join(' ')}"/>${measured.map((r,i)=>`<circle cx="${x(i)}" cy="${y(r.temperature)}" r="4" fill="#2563eb"><title>${escapeText(thermalDateLabel(r))}: ${r.temperature} °C</title></circle>`).join('')}<text x="50" y="185">${escapeText(thermalDateLabel(measured[0]))}</text><text x="590" text-anchor="end" y="185">${escapeText(thermalDateLabel(measured.at(-1)))}</text></svg>`;}
+ return graph+'<p class="field-help">Muestras ordenadas por fecha y hora (Colombia); separación no proporcional al tiempo. Los estados usan el criterio guardado con cada inspección. No comparar condiciones incompatibles.</p><div class="table-wrap"><table><thead><tr><th>Fecha y hora (Colombia)</th><th>°C</th><th>Base °C</th><th>Δ °C</th><th>Criticidad térmica</th><th>Observación</th></tr></thead><tbody>'+rows.map(p=>`<tr><td>${escapeText(thermalDateLabel(p))}</td><td>${p.temperature??'No medido'}</td><td>${p.criteria?.base??'—'}</td><td>${p.temperature!==null&&p.criteria?(p.temperature-p.criteria.base).toFixed(1):'—'}</td><td>${thermalState(p)}</td><td>${escapeText(p.note)}</td></tr>`).join('')+'</tbody></table></div>';
 }
 export function thermalSummary(points){return points.map(p=>({name:p.name,value:`${p.temperature===null?'No medido':p.temperature+' °C'} | ${thermalState(p)} | Base: ${p.criteria?.base??'sin definir'} | Δ observación/alarma/crítica: ${p.criteria?[p.criteria.watch,p.criteria.alarm,p.criteria.critical].join('/'):'sin definir'} | Criterio: ${p.criteria?.reference||''} | ${p.note}`,unit:''}));}
 export function thermalTrendGroups(records,catalog=[]){
@@ -47,10 +50,10 @@ export function thermalTrendGroups(records,catalog=[]){
  for(const r of records){const d=r.data;if(d?.technique!=='Termografía')continue;
   const matches=catalog.filter(e=>e.code===d.equipment),id=d.equipmentId||(matches.length===1?matches[0].id:null);
   const group=equipment(id?'id:'+id:'legacy:'+d.equipment,catalog.find(e=>e.id===id)?.code||d.equipment||'Equipo histórico');
-  for(const p of d.thermalPoints||[]){const entry=point(group,p);entry.rows.push({...p,date:d.date});if(r.id&&!entry.recordIds.includes(r.id))entry.recordIds.push(r.id);}
+  for(const p of d.thermalPoints||[]){const entry=point(group,p);entry.rows.push({...p,date:d.date,measurementTime:d.measurementTime});if(r.id&&!entry.recordIds.includes(r.id))entry.recordIds.push(r.id);}
   if(!d.thermalPoints?.length){const entry=point(group,{id:'legacy:'+normalized(d.point),name:d.point||'Registro anterior sin punto desglosado'});if(r.id)entry.recordIds.push(r.id);}
  }
- return [...groups.values()].map(g=>({...g,points:[...g.points.values()].map(p=>({...p,rows:p.rows.sort((a,b)=>a.date.localeCompare(b.date))})).sort((a,b)=>a.name.localeCompare(b.name,'es',{numeric:true})||a.key.localeCompare(b.key))})).sort((a,b)=>a.code.localeCompare(b.code,'es',{numeric:true}));
+ return [...groups.values()].map(g=>({...g,points:[...g.points.values()].map(p=>({...p,rows:p.rows.sort(compareThermalTime)})).sort((a,b)=>a.name.localeCompare(b.name,'es',{numeric:true})||a.key.localeCompare(b.key))})).sort((a,b)=>a.code.localeCompare(b.code,'es',{numeric:true}));
 }
 export function thermalHistory(records,catalog){
  const section=document.createElement('section');section.className='panel';section.innerHTML='<h3>Tendencia y criticidad por punto</h3><p>Selecciona el equipo y después el punto. También puedes consultar puntos sin lecturas y el histórico de puntos retirados. Si un mismo identificador se guardó con nombres distintos, se muestran series separadas para no mezclar mediciones.</p>';

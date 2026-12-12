@@ -77,6 +77,11 @@ function validate(kind,input){
   if(kind==='medicion'){
    if(!techniques.includes(data.technique))fail('Técnica inválida');str(data.point,'punto o muestra',300,true);
    data.diagnosis=str(data.diagnosis??'','diagnóstico',4000,data.technique!=='Termografía');
+   if(data.technique==='Termografía'){
+    const time=input.measurementTime??'';
+    if(typeof time!=='string'||(time!==''&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)))fail('Hora de medición inválida');
+    data.measurementTime=time;
+   }
    if(!['Pendiente','Normal','Observación','Alarma','Crítica'].includes(data.condition))fail('Condición inválida');
    if(!['Abierto','En seguimiento','Cerrado'].includes(data.status))fail('Estado inválido');
    data.nextDate=date(input.nextDate,'próximo análisis');if(data.nextDate&&data.nextDate<data.date)fail('La próxima fecha debe ser posterior al análisis');
