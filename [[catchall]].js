@@ -41,7 +41,7 @@ function audit(db,user,action,plant,target){return stmt(db,'INSERT INTO mp_audit
 function validate(kind,input){
  if(!input||typeof input!=='object'||Array.isArray(input))fail('Registro inválido');
  const data={}; const fields=['equipment','name','area','point','responsible','lubricant','quantity','procedure','sap','technician','findings','action','reference','instrument','conditions','evidence','diagnosis','status','priority','condition','technique','planId'];
- if(input.thermalPoints!==undefined){if(input.technique!=='Termografía')fail('Los puntos térmicos solo se admiten en Termografía');data.thermalPoints=validateThermal(input.thermalPoints);}
+ if(input.thermalPoints!==undefined){if(input.technique!=='Termografía')fail('Los puntos térmicos solo se admiten en Termografía');data.thermalPoints=Array.isArray(input.thermalPoints)&&!input.thermalPoints.length?[]:validateThermal(input.thermalPoints);}
  if(input.technique==='Vibraciones'){
   data.failureMode=input.failureMode||'No determinado';data.diagnosticState=input.diagnosticState||'Por evaluar';
   if(!failureModes.includes(data.failureMode)||!diagnosticStates.includes(data.diagnosticState))fail('Modo de falla o estado inválido');
@@ -235,7 +235,13 @@ export async function onRequest({request,env}) {
    if(previous?.thermalPoints&&(!data.thermalPoints||previous.equipmentId!==data.equipmentId))fail('No se puede cambiar el equipo ni retirar los puntos de una inspección multipunto');
    if(data.thermalPoints){
     if(!previous){const equipment=(await equipmentCatalog(db,plant)).find(e=>e.id===data.equipmentId);if(equipment?.thermalConfig!==undefined){const expected=parseThermalConfig(equipment.thermalConfig).filter(p=>p.active);if(expected.length!==data.thermalPoints.length||expected.some(p=>!data.thermalPoints.some(n=>n.id===p.id&&n.name===p.name)))fail('Los puntos del equipo cambiaron. Recarga y usa su configuración actual.');}}
-    if(previous?.thermalPoints?.some(p=>!data.thermalPoints.some(n=>n.id===p.id)))fail('Conserva los puntos existentes; marca No medido si corresponde');
+    if(!data.thermalPoints.length&&!previous?.thermalPoints)fail('Se requiere al menos un punto para registrar un análisis');
+    if(previous?.thermalPoints){
+     const removed=previous.thermalPoints.filter(p=>!data.thermalPoints.some(n=>n.id===p.id));
+     data.removedPoints=previous.removedPoints||[];
+     if(removed.length)data.removedPoints.push({points:removed,date:previous.date,measurementTime:previous.measurementTime||'',removedAt:now(),removedBy:user.id});
+     data.point=data.thermalPoints.map(p=>p.name).join(' · ').slice(0,300)||'Sin lecturas';
+    }
     if(user.role!=='admin'){
      const prior=previous?.thermalPoints?previous:(await rows(db,"SELECT data FROM mp_items WHERE plant_id=? AND kind='medicion' ORDER BY updated_at DESC",[plant])).map(r=>JSON.parse(r.data)).find(d=>d.technique==='Termografía'&&d.equipmentId===data.equipmentId&&d.thermalPoints);
      for(const p of data.thermalPoints){const c=prior?.thermalPoints.find(x=>x.id===p.id)?.criteria||null;if(JSON.stringify(p.criteria)!==JSON.stringify(c))fail('Solo el administrador puede aprobar o cambiar criterios térmicos',403);}
