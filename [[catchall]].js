@@ -176,7 +176,11 @@ export async function onRequest({request,env}) {
    if(user.role!=='admin'){const permission=await first(db,"SELECT permission FROM mp_tech_access WHERE user_id=? AND plant_id=? AND technique='Termografía'",[user.id,plant]);if(permission&&permission.permission!=='edicion')fail('Sin permiso para configurar Termografía',403);}
    const equipment=(await equipmentCatalog(db,plant)).find(e=>e.id===b.equipmentId&&e.active!==false&&e.active!==0);if(!equipment)fail('Equipo no disponible en esta planta');
    const points=parseThermalConfig(JSON.stringify(b.points));if(!points.some(p=>p.active))fail('Conserva al menos un punto activo');
-   for(const old of equipment.thermalConfig?parseThermalConfig(equipment.thermalConfig):[])if(!points.some(p=>p.id===old.id))fail('Retira el punto anterior sin borrar su identidad');
+   for(const old of equipment.thermalConfig?parseThermalConfig(equipment.thermalConfig):[]){
+    const next=points.find(p=>p.id===old.id);
+    if(!next)fail('Retira el punto anterior sin borrar su identidad');
+    if(user.role!=='admin'&&next.name!==old.name)fail('Solo el administrador puede renombrar puntos existentes',403);
+   }
    const key='thermal-points:'+plant+':'+equipment.id,value=JSON.stringify(points);if(b.revision!==equipment.thermalRevision)fail('Otro usuario cambió los puntos. Recarga.',409);
    const result=b.revision===null?await stmt(db,'INSERT OR IGNORE INTO mp_meta(key,value) VALUES (?,?)',[key,value]).run():await stmt(db,'UPDATE mp_meta SET value=? WHERE key=? AND value=?',[value,key,b.revision]).run();
    if(Number(result.meta.changes)!==1)fail('Otro usuario cambió los puntos. Recarga.',409);
@@ -196,6 +200,7 @@ export async function onRequest({request,env}) {
     if(user.role!=='admin'&&permission!=='edicion')fail('Solo lectura',403);
     const b=await body(request);if(b.revision!==(stored?.revision||0))fail('Otro usuario modificó esta planta. Recarga antes de guardar.',409);
     const next=cleanState(b.state,plantRow.name);authorizeChanges(saved,next,allowed);
+    if(user.role!=='admin')for(const e of saved.equipment){const proposed=next.equipment.find(n=>n.id===e.id);if(e.thermalConfig&&proposed?.thermalConfig){const points=parseThermalConfig(proposed.thermalConfig);for(const p of parseThermalConfig(e.thermalConfig))if(points.find(n=>n.id===p.id)?.name!==p.name)fail('Solo el administrador puede renombrar puntos existentes',403);}}
     if(legacy){const revision=await saveLegacy(db,saved,next,b.revision,{userId:user.id});return json({ok:true,revision});}
     if(stored){const result=await stmt(db,'UPDATE mp_lubrication SET data=?,revision=revision+1,updated_at=? WHERE plant_id=? AND revision=?',[JSON.stringify(next),now(),plantId,b.revision]).run();if(result.meta.changes!==1)fail('Los datos cambiaron. Recarga.',409);}
     else await stmt(db,'INSERT INTO mp_lubrication(plant_id,data,revision,updated_at) VALUES (?,?,1,?)',[plantId,JSON.stringify(next),now()]).run();
@@ -219,6 +224,7 @@ export async function onRequest({request,env}) {
    if(old&&kind==='medicion'&&JSON.parse(old.data).technique!==data.technique)fail('No se puede cambiar la técnica de un registro existente',403);
    if(old&&b.revision!==old.revision)fail('Otro usuario modificó este registro. Recarga antes de editar.',409);
    const previous=old?JSON.parse(old.data):null;
+   if(previous?.technique==='Termografía'&&user.role!=='admin')fail('Solo el administrador puede corregir análisis de termografía guardados',403);
    if(previous&&((previous.equipmentId&&previous.equipmentId===b.data.equipmentId)||(!previous.equipmentId&&!b.data.equipmentId&&previous.equipment===data.equipment))){
     data.equipment=previous.equipment;if(previous.equipmentId)data.equipmentId=previous.equipmentId;
    }else{
